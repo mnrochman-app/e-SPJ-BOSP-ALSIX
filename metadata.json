@@ -1,0 +1,8 @@
+{
+  "name": "e-SPJ BOSP ALSIX",
+  "description": "Sistem Pengelolaan, Verifikasi, Arsip, dan Pencetakan Otomatis Dokumen SPJ Dana BOSP untuk SMP Islam Al Azhar 6 Bekasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
