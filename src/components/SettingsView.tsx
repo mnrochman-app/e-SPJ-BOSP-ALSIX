@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUp,
   ArrowDown,
@@ -9,6 +9,12 @@ import {
   Download,
   RotateCcw,
   Shield,
+  Cloud,
+  RefreshCw,
+  LogOut,
+  Users,
+  CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { DocTemplateId, KopLine } from '../types/spj';
@@ -19,6 +25,11 @@ import {
 } from '../utils/spjLogic';
 import { compressImageFile, estimateStorageKb } from '../utils/storage';
 import { downloadJsonFile } from '../utils/exportExcel';
+import {
+  FIREBASE_PROJECT_ID,
+  type CloudMemberProfile,
+  type CloudRole,
+} from '../services/firebaseService';
 import { KopSuratBlock } from './SpjDocumentTemplates';
 
 export function SettingsView() {
@@ -29,14 +40,46 @@ export function SettingsView() {
     replaceDatabase,
     reloadSeedData,
     clearAllTransactions,
+    cloudUser,
+    cloudMember,
+    cloudStatus,
+    cloudError,
+    signInCloud,
+    signOutCloud,
+    uploadLocalToCloud,
+    loadCloudMembers,
+    changeCloudMemberRole,
     notify,
     confirm,
   } = useApp();
 
-  const [tab, setTab] = useState<'kop' | 'profil' | 'format' | 'akun' | 'data'>('kop');
+  const [tab, setTab] = useState<'kop' | 'profil' | 'format' | 'akun' | 'cloud' | 'data'>('kop');
   const [newYearInput, setNewYearInput] = useState('');
   const [bendaharaPass, setBendaharaPass] = useState('');
   const [kepsekPass, setKepsekPass] = useState('');
+  const [members, setMembers] = useState<CloudMemberProfile[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+
+  const isCloudAdmin = cloudMember?.role === 'admin';
+
+  const refreshMembers = async () => {
+    if (!isCloudAdmin) return;
+    setLoadingMembers(true);
+    try {
+      const list = await loadCloudMembers();
+      setMembers(list);
+    } catch {
+      notify('Gagal memuat daftar anggota tim.', 'error');
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'cloud' && isCloudAdmin) {
+      void refreshMembers();
+    }
+  }, [tab, isCloudAdmin]);
 
   const { school } = db.settings;
 
@@ -251,6 +294,7 @@ export function SettingsView() {
           { id: 'profil' as const, label: 'Profil & Penandatangan' },
           { id: 'format' as const, label: 'Penomoran, Pajak & Cetak' },
           { id: 'akun' as const, label: 'Akun Login Lokal' },
+          { id: 'cloud' as const, label: 'Sinkronisasi Cloud' },
           { id: 'data' as const, label: 'Backup & Database' },
         ].map((t) => (
           <button
@@ -771,6 +815,216 @@ export function SettingsView() {
             <Save className="w-4 h-4" />
             Simpan Perubahan PIN
           </button>
+        </div>
+      )}
+
+      {tab === 'cloud' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#065F46] flex items-center justify-center shrink-0">
+                  <Cloud className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Sinkronisasi Database Online (Firebase Firestore)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Sinkronkan transaksi SPJ, KOP surat, rekanan, dan data GTK secara real-time antar-perangkat Bendahara dan Kepala Sekolah.
+                  </p>
+                </div>
+              </div>
+
+              {cloudUser ? (
+                <button
+                  type="button"
+                  onClick={() => void signOutCloud()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Keluar Google
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void signInCloud()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#065F46] hover:bg-[#047857] text-white text-xs font-semibold shrink-0"
+                >
+                  <Cloud className="w-4 h-4" />
+                  Masuk dengan Google
+                </button>
+              )}
+            </div>
+
+            {cloudUser ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-500">Akun Google: </span>
+                    <strong className="text-slate-900">{cloudUser.email}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Peran Cloud: </span>
+                    <strong className="text-[#065F46] uppercase">
+                      {cloudMember?.role === 'admin'
+                        ? 'Admin Sekolah'
+                        : cloudMember?.role === 'kepsek'
+                          ? 'Kepala Sekolah'
+                          : cloudMember?.role === 'bendahara'
+                            ? 'Bendahara BOSP'
+                            : 'Menunggu Persetujuan'}
+                    </strong>
+                  </div>
+                </div>
+
+                {cloudStatus === 'synced' && (
+                  <div className="flex items-center gap-2 text-emerald-800 font-medium">
+                    <CheckCircle2 className="w-4 h-4 text-[#065F46]" />
+                    Terhubung & tersinkron real-time dengan ruang kerja sekolah.
+                  </div>
+                )}
+
+                {cloudStatus === 'pending_approval' && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Akun Anda berstatus <strong>Menunggu Persetujuan</strong>. Minta Admin sekolah untuk mengaktifkan peran <strong>Bendahara BOSP</strong> atau <strong>Kepala Sekolah</strong> di panel Manajemen Akses Tim.
+                    </span>
+                  </div>
+                )}
+
+                {cloudStatus === 'needs_upload' && isCloudAdmin && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+                    <span className="text-slate-800">
+                      Ruang kerja cloud belum memiliki data. Unggah data lokal saat ini ({db.transactions.length} transaksi, {db.vendors.length} rekanan, {db.gtkMembers.length} GTK) sebagai data awal online.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void uploadLocalToCloud()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#065F46] hover:bg-[#047857] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Unggah Data Lokal ke Cloud
+                    </button>
+                  </div>
+                )}
+
+                {cloudStatus === 'error' && (
+                  <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="break-all">{cloudError || 'Terjadi gangguan koneksi Firestore.'}</span>
+                  </div>
+                )}
+
+                {isCloudAdmin && cloudStatus === 'synced' && (
+                  <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Proyek Firebase: <code className="font-mono text-slate-700">{FIREBASE_PROJECT_ID}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: 'Unggah Ulang Data Lokal ke Cloud?',
+                          message:
+                            'Seluruh pengaturan, transaksi, rekanan, dan data GTK lokal saat ini akan dikirim ke database cloud.',
+                          confirmLabel: 'Ya, Unggah',
+                        });
+                        if (ok) void uploadLocalToCloud();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Sinkronkan Ulang Data Lokal ke Cloud
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                Saat ini Anda bekerja dalam <strong>Mode Lokal (Offline)</strong>. Masuk dengan akun Google untuk mulai menyinkronkan data lintas perangkat.
+              </p>
+            )}
+          </div>
+
+          {isCloudAdmin && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Users className="w-4 h-4 text-[#065F46]" />
+                  Manajemen Akses Tim Sekolah
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshMembers()}
+                  disabled={loadingMembers}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingMembers ? 'animate-spin' : ''}`} />
+                  Muat Ulang
+                </button>
+              </div>
+              <p className="text-xs text-slate-500">
+                Minta Bendahara atau rekan tim masuk dengan Google satu kali, lalu tentukan perannya di daftar berikut.
+              </p>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="text-left px-3 py-2.5">Nama & Email Google</th>
+                      <th className="text-left px-3 py-2.5">Peran Akses</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {members.length === 0 ? (
+                      <tr>
+                        <td colSpan={2} className="px-3 py-4 text-center text-slate-500">
+                          {loadingMembers ? 'Memuat daftar pengguna...' : 'Belum ada akun terdaftar.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      members.map((m) => (
+                        <tr key={m.uid}>
+                          <td className="px-3 py-2.5">
+                            <div className="font-semibold text-slate-900">{m.displayName}</div>
+                            <div className="text-slate-500">{m.email}</div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <select
+                              value={m.role}
+                              disabled={m.uid === cloudUser?.uid}
+                              onChange={async (e) => {
+                                const nextRole = e.target.value as CloudRole;
+                                try {
+                                  await changeCloudMemberRole(m.uid, nextRole, m.displayName);
+                                  await refreshMembers();
+                                } catch {
+                                  notify('Gagal mengubah peran pengguna.', 'error');
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium disabled:bg-slate-100"
+                            >
+                              <option value="pending">Menunggu Persetujuan</option>
+                              <option value="bendahara">Bendahara BOSP</option>
+                              <option value="kepsek">Kepala Sekolah</option>
+                              <option value="admin">Admin Sekolah</option>
+                            </select>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-600 leading-relaxed">
+            <strong className="text-slate-800">Saat dipasang di domain sendiri (e-spjbos.alsix.my.id):</strong>{' '}
+            Tambahkan <code className="font-mono text-slate-800 bg-white px-1.5 py-0.5 rounded border border-slate-200">e-spjbos.alsix.my.id</code> pada menu{' '}
+            <strong>Firebase Console → Authentication → Settings → Authorized domains</strong> agar tombol Masuk dengan Google berjalan lancar di domain tersebut.
+          </div>
         </div>
       )}
 

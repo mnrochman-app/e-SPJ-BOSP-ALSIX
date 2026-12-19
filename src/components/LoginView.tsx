@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Lock, UserCheck, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { ShieldCheck, Lock, UserCheck, ArrowRight, Eye, EyeOff, Cloud } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { UserRole } from '../types/spj';
 
 export function LoginView() {
-  const { db, login, quickLogin } = useApp();
+  const { db, login, quickLogin, signInCloud, cloudStatus } = useApp();
   const [selectedRole, setSelectedRole] = useState<UserRole>('bendahara');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -188,10 +188,28 @@ export function LoginView() {
             </button>
           </form>
 
-          <div className="mt-6 pt-5 border-t border-slate-200">
-            <p className="text-xs font-medium text-slate-500 mb-2.5">
-              Akses Cepat Demo (tanpa mengetik PIN)
-            </p>
+          <div className="mt-6 pt-5 border-t border-slate-200 space-y-4">
+            <div>
+              <button
+                type="button"
+                onClick={() => void signInCloud()}
+                disabled={cloudStatus === 'connecting'}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-50 text-xs font-semibold text-[#065F46] transition-colors disabled:opacity-60"
+              >
+                <Cloud className="w-4 h-4" />
+                {cloudStatus === 'connecting'
+                  ? 'Menghubungkan ke Google...'
+                  : 'Masuk dengan Google (Sinkronisasi Online)'}
+              </button>
+              <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+                Gunakan akun Google untuk sinkronisasi otomatis antar-perangkat Bendahara dan Kepala Sekolah.
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-slate-500 mb-2">
+                Akses Cepat Demo Lokal (tanpa mengetik PIN)
+              </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -208,9 +226,10 @@ export function LoginView() {
                 Demo Kepala Sekolah
               </button>
             </div>
-            <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">
-              PIN awal kedua akun adalah <strong className="text-slate-700">123</strong> dan dapat diubah kapan saja melalui menu Pengaturan.
+            <p className="text-[11px] text-slate-500 mt-2.5 leading-relaxed">
+              PIN awal kedua akun lokal adalah <strong className="text-slate-700">123</strong> dan dapat diubah kapan saja melalui menu Pengaturan.
             </p>
+            </div>
           </div>
         </div>
       </div>

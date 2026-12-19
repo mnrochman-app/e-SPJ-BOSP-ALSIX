@@ -1,0 +1,221 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Akun pengguna terverifikasi (Google Sign-In) dan perannya dalam ruang kerja sekolah.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "bendahara", "kepsek", "pending"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "ApprovedEmail": {
+      "title": "ApprovedEmail",
+      "description": "Daftar email Google rekan kerja (Bendahara / Kepala Sekolah) yang disetujui Admin sebelum login pertama.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "bendahara", "kepsek"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "SchoolWorkspace": {
+      "title": "SchoolWorkspace",
+      "description": "Pengaturan utama satuan pendidikan (profil, KOP surat, logo, penandatangan, pagu per tahun, format penomoran, tarif pajak).",
+      "type": "object",
+      "properties": {
+        "schoolCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "settings": {
+          "type": "object"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["schoolCode", "ownerId", "settings", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "SpjTransaction": {
+      "title": "SpjTransaction",
+      "description": "Satu berkas transaksi SPJ BOSP beserta status verifikasi dan kunci Kepala Sekolah.",
+      "type": "object",
+      "properties": {
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fiscalYear": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "menunggu", "revisi", "disetujui"]
+        },
+        "payload": {
+          "type": "object"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["schoolId", "fiscalYear", "status", "payload", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "MasterRecord": {
+      "title": "MasterRecord",
+      "description": "Data master Rekanan/Penyedia atau GTK/Penerima Honorarium milik sekolah.",
+      "type": "object",
+      "properties": {
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["schoolId", "payload", "createdBy", "updatedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/members/{uid}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Profil dan peran RBAC pengguna terautentikasi (terisolasi per pemilik atau Admin)."
+    },
+    "/approvedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/ApprovedEmail" },
+      "description": "Daftar email Google rekan kerja yang diundang oleh Admin beserta peran awalnya."
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolWorkspace" },
+      "description": "Ruang kerja dan konfigurasi utama sekolah (KOP surat, logo, penandatangan, pagu)."
+    },
+    "/schools/{schoolId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/SpjTransaction" },
+      "description": "Subkoleksi transaksi SPJ BOSP untuk sinkronisasi real-time lintas perangkat."
+    },
+    "/schools/{schoolId}/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/MasterRecord" },
+      "description": "Subkoleksi data master Rekanan/Penyedia sekolah."
+    },
+    "/schools/{schoolId}/gtkMembers/{gtkId}": {
+      "schema": { "$ref": "#/entities/MasterRecord" },
+      "description": "Subkoleksi data master Guru dan Tenaga Kependidikan (GTK) sekolah."
+    }
+  }
+}

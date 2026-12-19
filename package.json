@@ -23,6 +23,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "firebase": "^13.5.1",
     "lit": "^3.3.1",
     "lucide-react": "^1.94.0",
     "openai": "^6.7.0",
@@ -39,10 +40,12 @@
     "xrblocks": "~0.25.0"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/dom-speech-recognition": "^0.0.7",
     "@types/node": "^25.0.8",
     "@types/three": "^0.186.0",
     "@types/webxr": "^0.5.24",
+    "eslint": "^10.17.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
   }

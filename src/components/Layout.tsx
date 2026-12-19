@@ -12,6 +12,8 @@ import {
   X,
   HardDrive,
   RefreshCw,
+  Cloud,
+  CloudOff,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { ActiveNav } from '../types/spj';
@@ -41,6 +43,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     session,
     logout,
     switchRole,
+    cloudUser,
+    cloudStatus,
   } = useApp();
 
   const [collapsed, setCollapsed] = useState(false);
@@ -216,19 +220,48 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div
-              className="hidden sm:flex items-center gap-1.5 text-xs text-slate-600 whitespace-nowrap"
-              title={`Penyimpanan offline menggunakan ${storageEngine === 'indexeddb' ? 'IndexedDB' : 'localStorage'}`}
+            <button
+              type="button"
+              onClick={() => setActiveNav('settings')}
+              className="hidden sm:flex items-center gap-1.5 text-xs text-slate-600 hover:text-[#065F46] whitespace-nowrap transition-colors"
+              title={
+                cloudUser
+                  ? `Akun Google: ${cloudUser.email}`
+                  : `Penyimpanan offline menggunakan ${storageEngine === 'indexeddb' ? 'IndexedDB' : 'localStorage'}`
+              }
             >
-              <HardDrive className="w-3.5 h-3.5 text-[#065F46]" />
-              <span>
-                {saveStatus === 'saving'
-                  ? 'Menyimpan...'
-                  : saveStatus === 'error'
-                    ? 'Gagal simpan'
-                    : 'Tersimpan lokal'}
-              </span>
-            </div>
+              {cloudUser ? (
+                <>
+                  {cloudStatus === 'error' ? (
+                    <CloudOff className="w-3.5 h-3.5 text-rose-600" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-[#065F46]" />
+                  )}
+                  <span>
+                    {cloudStatus === 'synced'
+                      ? 'Cloud tersinkron'
+                      : cloudStatus === 'syncing' || cloudStatus === 'connecting'
+                        ? 'Menyinkronkan...'
+                        : cloudStatus === 'needs_upload'
+                          ? 'Unggah ke Cloud'
+                          : cloudStatus === 'pending_approval'
+                            ? 'Menunggu izin'
+                            : 'Gangguan Cloud'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <HardDrive className="w-3.5 h-3.5 text-[#065F46]" />
+                  <span>
+                    {saveStatus === 'saving'
+                      ? 'Menyimpan...'
+                      : saveStatus === 'error'
+                        ? 'Gagal simpan'
+                        : 'Tersimpan lokal'}
+                  </span>
+                </>
+              )}
+            </button>
 
             <div className="flex items-center gap-1.5">
               <label htmlFor="fiscal-year-select" className="sr-only">

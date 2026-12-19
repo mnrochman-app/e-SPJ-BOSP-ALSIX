@@ -1,0 +1,311 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'mnrochman@gmail.com';
+    }
+
+    function hasMemberDoc() {
+      return isVerified() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+
+    function memberRole() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data.role;
+    }
+
+    function isSchoolAdmin() {
+      return isBootstrappedAdmin() || (hasMemberDoc() && memberRole() == 'admin');
+    }
+
+    function isKepsekOrAdmin() {
+      return isBootstrappedAdmin() || (hasMemberDoc() && memberRole() in ['admin', 'kepsek']);
+    }
+
+    function isActiveMember() {
+      return isBootstrappedAdmin() || (hasMemberDoc() && memberRole() in ['admin', 'bendahara', 'kepsek']);
+    }
+
+    function isValidEmailStr(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    // 3. Entity Validation Blueprints (called on BOTH create and update; no existing()/diff() inside)
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidEmailStr(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['admin', 'bendahara', 'kepsek', 'pending'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApprovedEmail(data) {
+      return data.keys().hasAll(['email', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'role', 'note', 'addedBy', 'createdAt', 'updatedAt']) &&
+        isValidEmailStr(data.email) &&
+        data.role in ['admin', 'bendahara', 'kepsek'] &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolWorkspace(data) {
+      return data.keys().hasAll(['schoolCode', 'ownerId', 'settings', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolCode', 'ownerId', 'settings', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.schoolCode is string && data.schoolCode.size() >= 1 && data.schoolCode.size() <= 64 &&
+        data.schoolCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidId(data.ownerId) &&
+        data.settings is map &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSpjTransaction(data, schoolId) {
+      return data.keys().hasAll(['schoolId', 'fiscalYear', 'status', 'payload', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'fiscalYear', 'status', 'payload', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.schoolId is string && data.schoolId == schoolId &&
+        data.schoolId.size() <= 64 && data.schoolId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.fiscalYear is number && data.fiscalYear >= 2020 && data.fiscalYear <= 2045 &&
+        data.status in ['draft', 'menunggu', 'revisi', 'disetujui'] &&
+        data.payload is map &&
+        isValidId(data.createdBy) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterRecord(data, schoolId) {
+      return data.keys().hasAll(['schoolId', 'payload', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolId', 'payload', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        data.schoolId is string && data.schoolId == schoolId &&
+        data.schoolId.size() <= 64 && data.schoolId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.payload is map &&
+        isValidId(data.createdBy) &&
+        isValidId(data.updatedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Collection: /members/{uid} (PII Isolated)
+    match /members/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSchoolAdmin());
+      allow list: if isSchoolAdmin();
+      allow create: if isOwner(uid) &&
+        isValidId(uid) &&
+        isValidMember(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isBootstrappedAdmin() && incoming().role == 'admin') ||
+          (incoming().role == 'pending')
+        );
+      allow update: if isVerified() &&
+        isValidId(uid) &&
+        isValidMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isSchoolAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'updatedAt'])) ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isSchoolAdmin();
+    }
+
+    // 5. Collection: /approvedEmails/{emailKey} (Admin-Managed Allowlist)
+    match /approvedEmails/{emailKey} {
+      allow get: if isValidId(emailKey) && (
+        isSchoolAdmin() ||
+        (isVerified() && existing().email == request.auth.token.email)
+      );
+      allow list: if isSchoolAdmin();
+      allow create: if isSchoolAdmin() &&
+        isValidId(emailKey) &&
+        isValidApprovedEmail(incoming()) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSchoolAdmin() &&
+        isValidId(emailKey) &&
+        isValidApprovedEmail(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().addedBy == existing().addedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'note', 'updatedAt']);
+      allow delete: if isValidId(emailKey) && isSchoolAdmin();
+    }
+
+    // 6. Collection: /schools/{schoolId}
+    match /schools/{schoolId} {
+      allow get: if isValidId(schoolId) && isActiveMember();
+      allow list: if false;
+      allow create: if isSchoolAdmin() &&
+        isValidId(schoolId) &&
+        isValidSchoolWorkspace(incoming()) &&
+        incoming().schoolCode == schoolId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isActiveMember() &&
+        isValidId(schoolId) &&
+        isValidSchoolWorkspace(incoming()) &&
+        incoming().schoolCode == existing().schoolCode &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'updatedBy', 'updatedAt']);
+      allow delete: if isValidId(schoolId) && isSchoolAdmin();
+
+      // 6a. Subcollection: transactions
+      match /transactions/{txId} {
+        allow get: if isValidId(schoolId) && isValidId(txId) &&
+          isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow list: if isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow create: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(txId) &&
+          isValidSpjTransaction(incoming(), schoolId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+        allow update: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(txId) &&
+          isValidSpjTransaction(incoming(), schoolId) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          (
+            // Action 1: Admin/Kepsek can approve, revise, reopen locked transactions, or edit
+            (isKepsekOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'fiscalYear', 'updatedBy', 'updatedAt'])) ||
+            // Action 2: Bendahara can only edit/submit non-approved (not locked) transactions
+            (existing().status != 'disetujui' && incoming().status != 'disetujui' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'status', 'fiscalYear', 'updatedBy', 'updatedAt']))
+          );
+        allow delete: if isValidId(schoolId) && isValidId(txId) &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          (
+            isSchoolAdmin() ||
+            (isActiveMember() && existing().status != 'disetujui')
+          );
+      }
+
+      // 6b. Subcollection: vendors
+      match /vendors/{vendorId} {
+        allow get: if isValidId(schoolId) && isValidId(vendorId) &&
+          isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow list: if isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow create: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(vendorId) &&
+          isValidMasterRecord(incoming(), schoolId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+        allow update: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(vendorId) &&
+          isValidMasterRecord(incoming(), schoolId) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+        allow delete: if isValidId(schoolId) && isValidId(vendorId) &&
+          isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+      }
+
+      // 6c. Subcollection: gtkMembers
+      match /gtkMembers/{gtkId} {
+        allow get: if isValidId(schoolId) && isValidId(gtkId) &&
+          isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow list: if isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          existing().schoolId == schoolId;
+        allow create: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(gtkId) &&
+          isValidMasterRecord(incoming(), schoolId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+        allow update: if isActiveMember() &&
+          isValidId(schoolId) &&
+          isValidId(gtkId) &&
+          isValidMasterRecord(incoming(), schoolId) &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedBy', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+        allow delete: if isValidId(schoolId) && isValidId(gtkId) &&
+          isActiveMember() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+      }
+    }
+  }
+}

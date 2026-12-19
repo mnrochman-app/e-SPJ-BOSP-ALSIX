@@ -17,8 +17,31 @@ import type {
   UserRole,
   Vendor,
 } from '../types/spj';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { createSeedDatabase } from '../data/seedData';
 import { loadDatabase, removeLogoBlackSquare, saveDatabase } from '../utils/storage';
+import {
+  auth,
+  deleteGtkCloud,
+  deleteTransactionCloud,
+  deleteVendorCloud,
+  ensureMemberProfile,
+  listCloudMembers,
+  pushFullDatabaseToCloud,
+  sanitizeDocId,
+  saveSchoolSettingsToCloud,
+  signInWithGooglePopup,
+  signOutGoogle,
+  subscribeToSchoolWorkspace,
+  testConnection,
+  updateCloudMemberRole,
+  upsertGtkCloud,
+  upsertTransactionCloud,
+  upsertTransactionsBulkCloud,
+  upsertVendorCloud,
+  type CloudMemberProfile,
+  type CloudRole,
+} from '../services/firebaseService';
 import { CheckCircle2, AlertCircle, Info, X, AlertTriangle } from 'lucide-react';
 
 export interface ToastItem {
@@ -68,6 +91,15 @@ interface AppContextValue {
   reloadSeedData: () => void;
   clearAllTransactions: () => void;
   saveSimBospContext: (ctx: SimBospContextRef) => void;
+  cloudUser: User | null;
+  cloudMember: CloudMemberProfile | null;
+  cloudStatus: 'offline' | 'connecting' | 'synced' | 'syncing' | 'needs_upload' | 'pending_approval' | 'error';
+  cloudError: string;
+  signInCloud: () => Promise<void>;
+  signOutCloud: () => Promise<void>;
+  uploadLocalToCloud: () => Promise<void>;
+  loadCloudMembers: () => Promise<CloudMemberProfile[]>;
+  changeCloudMemberRole: (uid: string, role: CloudRole, displayName: string) => Promise<void>;
   notify: (message: string, type?: ToastItem['type']) => void;
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
 }
@@ -90,8 +122,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     resolve: (ok: boolean) => void;
   } | null>(null);
 
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudMember, setCloudMember] = useState<CloudMemberProfile | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<AppContextValue['cloudStatus']>('offline');
+  const [cloudError, setCloudError] = useState('');
+
   const hydratedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const cloudSettingsTimerRef = useRef<number | null>(null);
+  const cloudTxIdsRef = useRef<Set<string>>(new Set());
+  const cloudVendorIdsRef = useRef<Set<string>>(new Set());
+  const cloudGtkIdsRef = useRef<Set<string>>(new Set());
+  const cloudWorkspaceExistsRef = useRef(false);
+  const dbRef = useRef<AppDatabase>(db);
+  const cloudStatusRef = useRef<AppContextValue['cloudStatus']>(cloudStatus);
+  const cloudUserRef = useRef<User | null>(cloudUser);
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
+  useEffect(() => {
+    cloudStatusRef.current = cloudStatus;
+  }, [cloudStatus]);
+
+  useEffect(() => {
+    cloudUserRef.current = cloudUser;
+  }, [cloudUser]);
 
   const notify = useCallback((message: string, type: ToastItem['type'] = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -203,6 +260,125 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [db, notify]);
 
+  // Uji konektivitas Firestore sekali saat aplikasi dimulai
+  useEffect(() => {
+    void testConnection();
+  }, []);
+
+  // Pantau status autentikasi Google & sinkronisasi real-time ruang kerja sekolah
+  useEffect(() => {
+    let unsubWorkspace: (() => void) | null = null;
+    let active = true;
+
+    const cleanupWorkspace = () => {
+      if (unsubWorkspace) {
+        unsubWorkspace();
+        unsubWorkspace = null;
+      }
+      cloudWorkspaceExistsRef.current = false;
+      cloudTxIdsRef.current = new Set();
+      cloudVendorIdsRef.current = new Set();
+      cloudGtkIdsRef.current = new Set();
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      cleanupWorkspace();
+      if (!active) return;
+
+      if (!user) {
+        setCloudUser(null);
+        setCloudMember(null);
+        setCloudStatus('offline');
+        setCloudError('');
+        return;
+      }
+
+      setCloudUser(user);
+      setCloudStatus('connecting');
+      setCloudError('');
+
+      try {
+        const profile = await ensureMemberProfile(user);
+        if (!active) return;
+        setCloudMember(profile);
+
+        if (profile.role === 'pending') {
+          setCloudStatus('pending_approval');
+          return;
+        }
+
+        // Set local UI session sesuai peran cloud jika belum login lokal
+        const mappedRole: UserRole = profile.role === 'kepsek' ? 'kepsek' : 'bendahara';
+        setSession((prev) => {
+          if (prev) return prev;
+          const next: AuthSession = {
+            role: mappedRole,
+            displayName: profile.displayName,
+            username: profile.email,
+          };
+          try {
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+
+        unsubWorkspace = subscribeToSchoolWorkspace({
+          onWorkspaceMissing: () => {
+            if (!active) return;
+            cloudWorkspaceExistsRef.current = false;
+            setCloudStatus('needs_upload');
+          },
+          onSettings: (cloudSettings) => {
+            if (!active) return;
+            cloudWorkspaceExistsRef.current = true;
+            setCloudStatus('synced');
+            setDb((prev) => ({
+              ...prev,
+              settings: {
+                ...cloudSettings,
+                // Pertahankan kata sandi lokal agar mode offline/PIN tetap berfungsi
+                accounts: prev.settings.accounts.length > 0 ? prev.settings.accounts : cloudSettings.accounts,
+              },
+            }));
+          },
+          onTransactions: (items, ids) => {
+            if (!active) return;
+            cloudTxIdsRef.current = ids;
+            setDb((prev) => ({ ...prev, transactions: items }));
+          },
+          onVendors: (items, ids) => {
+            if (!active) return;
+            cloudVendorIdsRef.current = ids;
+            setDb((prev) => ({ ...prev, vendors: items }));
+          },
+          onGtkMembers: (items, ids) => {
+            if (!active) return;
+            cloudGtkIdsRef.current = ids;
+            setDb((prev) => ({ ...prev, gtkMembers: items }));
+          },
+          onError: (err) => {
+            if (!active) return;
+            setCloudStatus('error');
+            setCloudError(err instanceof Error ? err.message : 'Gagal terhubung ke Firestore.');
+          },
+        });
+      } catch (err) {
+        if (!active) return;
+        setCloudStatus('error');
+        setCloudError(err instanceof Error ? err.message : 'Gagal menyiapkan profil cloud.');
+      }
+    });
+
+    return () => {
+      active = false;
+      cleanupWorkspace();
+      unsubAuth();
+      if (cloudSettingsTimerRef.current) window.clearTimeout(cloudSettingsTimerRef.current);
+    };
+  }, []);
+
   const persistSession = useCallback((next: AuthSession | null) => {
     setSession(next);
     try {
@@ -274,88 +450,191 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [db.settings.accounts, persistSession, notify]
   );
 
-  const updateSettings = useCallback((updater: (prev: AppSettings) => AppSettings) => {
-    setDb((prev) => ({
-      ...prev,
-      settings: updater(prev.settings),
-    }));
-  }, []);
+  const syncSettingsDebounced = useCallback(
+    (nextSettings: AppSettings) => {
+      const uid = cloudUserRef.current?.uid;
+      if (!uid || cloudStatusRef.current !== 'synced' || !cloudWorkspaceExistsRef.current) return;
+      if (cloudSettingsTimerRef.current) window.clearTimeout(cloudSettingsTimerRef.current);
+      cloudSettingsTimerRef.current = window.setTimeout(() => {
+        setCloudStatus('syncing');
+        saveSchoolSettingsToCloud(nextSettings, uid)
+          .then(() => setCloudStatus('synced'))
+          .catch((err) => {
+            setCloudStatus('error');
+            setCloudError(err instanceof Error ? err.message : 'Gagal menyinkronkan pengaturan.');
+            notify('Gagal menyinkronkan pengaturan ke Cloud.', 'error');
+          });
+      }, 1200);
+    },
+    [notify]
+  );
 
-  const addTransaction = useCallback((tx: Transaction) => {
-    setDb((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        nextSequence: Math.max(prev.settings.nextSequence + 1, prev.transactions.length + 2),
-      },
-      transactions: [tx, ...prev.transactions],
-    }));
-  }, []);
+  const updateSettings = useCallback(
+    (updater: (prev: AppSettings) => AppSettings) => {
+      setDb((prev) => {
+        const nextSettings = updater(prev.settings);
+        syncSettingsDebounced(nextSettings);
+        return { ...prev, settings: nextSettings };
+      });
+    },
+    [syncSettingsDebounced]
+  );
 
-  const addTransactionsBulk = useCallback((txs: Transaction[]) => {
-    setDb((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        nextSequence: prev.settings.nextSequence + txs.length,
-      },
-      transactions: [...txs, ...prev.transactions],
-    }));
-  }, []);
+  const addTransaction = useCallback(
+    (tx: Transaction) => {
+      const uid = cloudUserRef.current?.uid;
+      setDb((prev) => {
+        const nextSettings = {
+          ...prev.settings,
+          nextSequence: Math.max(prev.settings.nextSequence + 1, prev.transactions.length + 2),
+        };
+        if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+          void upsertTransactionCloud(tx, uid, false)
+            .then(() => saveSchoolSettingsToCloud(nextSettings, uid))
+            .catch(() => notify('Transaksi disimpan lokal, gagal sinkron ke Cloud.', 'error'));
+        }
+        return {
+          ...prev,
+          settings: nextSettings,
+          transactions: [tx, ...prev.transactions],
+        };
+      });
+    },
+    [notify]
+  );
 
-  const updateTransaction = useCallback((tx: Transaction) => {
-    setDb((prev) => ({
-      ...prev,
-      transactions: prev.transactions.map((item) =>
-        item.id === tx.id ? { ...tx, updatedAt: new Date().toISOString() } : item
-      ),
-    }));
-  }, []);
+  const addTransactionsBulk = useCallback(
+    (txs: Transaction[]) => {
+      const uid = cloudUserRef.current?.uid;
+      setDb((prev) => {
+        const nextSettings = {
+          ...prev.settings,
+          nextSequence: prev.settings.nextSequence + txs.length,
+        };
+        if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+          void upsertTransactionsBulkCloud(txs, uid)
+            .then(() => saveSchoolSettingsToCloud(nextSettings, uid))
+            .catch(() => notify('Impor disimpan lokal, gagal sinkron sebagian ke Cloud.', 'error'));
+        }
+        return {
+          ...prev,
+          settings: nextSettings,
+          transactions: [...txs, ...prev.transactions],
+        };
+      });
+    },
+    [notify]
+  );
 
-  const deleteTransaction = useCallback((id: string) => {
-    setDb((prev) => ({
-      ...prev,
-      transactions: prev.transactions.filter((item) => item.id !== id),
-    }));
-  }, []);
-
-  const upsertVendor = useCallback((vendor: Vendor) => {
-    setDb((prev) => {
-      const exists = prev.vendors.some((v) => v.id === vendor.id);
-      return {
+  const updateTransaction = useCallback(
+    (tx: Transaction) => {
+      const updatedTx = { ...tx, updatedAt: new Date().toISOString() };
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        const exists = cloudTxIdsRef.current.has(sanitizeDocId(tx.id, 'tx'));
+        void upsertTransactionCloud(updatedTx, uid, exists).catch(() =>
+          notify('Perubahan disimpan lokal, gagal sinkron ke Cloud.', 'error')
+        );
+      }
+      setDb((prev) => ({
         ...prev,
-        vendors: exists
-          ? prev.vendors.map((v) => (v.id === vendor.id ? vendor : v))
-          : [vendor, ...prev.vendors],
-      };
-    });
-  }, []);
+        transactions: prev.transactions.map((item) => (item.id === tx.id ? updatedTx : item)),
+      }));
+    },
+    [notify]
+  );
 
-  const deleteVendor = useCallback((id: string) => {
-    setDb((prev) => ({
-      ...prev,
-      vendors: prev.vendors.filter((v) => v.id !== id),
-    }));
-  }, []);
-
-  const upsertGtk = useCallback((member: GtkMember) => {
-    setDb((prev) => {
-      const exists = prev.gtkMembers.some((g) => g.id === member.id);
-      return {
+  const deleteTransaction = useCallback(
+    (id: string) => {
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        void deleteTransactionCloud(id).catch(() =>
+          notify('Gagal menghapus transaksi di Cloud (periksa izin peran).', 'error')
+        );
+      }
+      setDb((prev) => ({
         ...prev,
-        gtkMembers: exists
-          ? prev.gtkMembers.map((g) => (g.id === member.id ? member : g))
-          : [member, ...prev.gtkMembers],
-      };
-    });
-  }, []);
+        transactions: prev.transactions.filter((item) => item.id !== id),
+      }));
+    },
+    [notify]
+  );
 
-  const deleteGtk = useCallback((id: string) => {
-    setDb((prev) => ({
-      ...prev,
-      gtkMembers: prev.gtkMembers.filter((g) => g.id !== id),
-    }));
-  }, []);
+  const upsertVendor = useCallback(
+    (vendor: Vendor) => {
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        const exists = cloudVendorIdsRef.current.has(sanitizeDocId(vendor.id, 'vnd'));
+        void upsertVendorCloud(vendor, uid, exists).catch(() =>
+          notify('Gagal menyinkronkan data rekanan ke Cloud.', 'error')
+        );
+      }
+      setDb((prev) => {
+        const exists = prev.vendors.some((v) => v.id === vendor.id);
+        return {
+          ...prev,
+          vendors: exists
+            ? prev.vendors.map((v) => (v.id === vendor.id ? vendor : v))
+            : [vendor, ...prev.vendors],
+        };
+      });
+    },
+    [notify]
+  );
+
+  const deleteVendor = useCallback(
+    (id: string) => {
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        void deleteVendorCloud(id).catch(() =>
+          notify('Gagal menghapus rekanan di Cloud.', 'error')
+        );
+      }
+      setDb((prev) => ({
+        ...prev,
+        vendors: prev.vendors.filter((v) => v.id !== id),
+      }));
+    },
+    [notify]
+  );
+
+  const upsertGtk = useCallback(
+    (member: GtkMember) => {
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        const exists = cloudGtkIdsRef.current.has(sanitizeDocId(member.id, 'gtk'));
+        void upsertGtkCloud(member, uid, exists).catch(() =>
+          notify('Gagal menyinkronkan data GTK ke Cloud.', 'error')
+        );
+      }
+      setDb((prev) => {
+        const exists = prev.gtkMembers.some((g) => g.id === member.id);
+        return {
+          ...prev,
+          gtkMembers: exists
+            ? prev.gtkMembers.map((g) => (g.id === member.id ? member : g))
+            : [member, ...prev.gtkMembers],
+        };
+      });
+    },
+    [notify]
+  );
+
+  const deleteGtk = useCallback(
+    (id: string) => {
+      const uid = cloudUserRef.current?.uid;
+      if (uid && cloudStatusRef.current === 'synced' && cloudWorkspaceExistsRef.current) {
+        void deleteGtkCloud(id).catch(() =>
+          notify('Gagal menghapus data GTK di Cloud.', 'error')
+        );
+      }
+      setDb((prev) => ({
+        ...prev,
+        gtkMembers: prev.gtkMembers.filter((g) => g.id !== id),
+      }));
+    },
+    [notify]
+  );
 
   const replaceDatabase = useCallback((nextDb: AppDatabase) => {
     setDb(nextDb);
@@ -382,6 +661,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       simBospContext: ctx,
     }));
   }, []);
+
+  const signInCloud = useCallback(async () => {
+    try {
+      await signInWithGooglePopup();
+      notify('Berhasil masuk dengan akun Google.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Login Google dibatalkan atau gagal.';
+      if (!/popup-closed-by-user/i.test(msg)) {
+        notify(`Gagal masuk dengan Google: ${msg}`, 'error');
+      }
+    }
+  }, [notify]);
+
+  const signOutCloud = useCallback(async () => {
+    try {
+      await signOutGoogle();
+      notify('Berhasil keluar dari sinkronisasi Cloud. Data tetap tersimpan lokal.', 'info');
+    } catch {
+      notify('Gagal keluar dari akun Google.', 'error');
+    }
+  }, [notify]);
+
+  const uploadLocalToCloud = useCallback(async () => {
+    const uid = cloudUserRef.current?.uid;
+    if (!uid) {
+      notify('Silakan masuk dengan Google terlebih dahulu.', 'error');
+      return;
+    }
+    setCloudStatus('syncing');
+    setCloudError('');
+    try {
+      await pushFullDatabaseToCloud(dbRef.current, uid, cloudWorkspaceExistsRef.current);
+      cloudWorkspaceExistsRef.current = true;
+      setCloudStatus('synced');
+      notify('Seluruh data lokal berhasil diunggah & tersinkron ke Cloud.', 'success');
+    } catch (err) {
+      setCloudStatus('error');
+      setCloudError(err instanceof Error ? err.message : 'Gagal mengunggah data ke Cloud.');
+      notify('Gagal mengunggah data lokal ke Cloud.', 'error');
+    }
+  }, [notify]);
+
+  const loadCloudMembers = useCallback(async () => {
+    return listCloudMembers();
+  }, []);
+
+  const changeCloudMemberRole = useCallback(
+    async (uid: string, role: CloudRole, displayName: string) => {
+      await updateCloudMemberRole(uid, role, displayName);
+      notify(`Peran ${displayName} diperbarui menjadi ${role}.`, 'success');
+    },
+    [notify]
+  );
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -411,6 +743,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reloadSeedData,
       clearAllTransactions,
       saveSimBospContext,
+      cloudUser,
+      cloudMember,
+      cloudStatus,
+      cloudError,
+      signInCloud,
+      signOutCloud,
+      uploadLocalToCloud,
+      loadCloudMembers,
+      changeCloudMemberRole,
       notify,
       confirm,
     }),
@@ -439,6 +780,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reloadSeedData,
       clearAllTransactions,
       saveSimBospContext,
+      cloudUser,
+      cloudMember,
+      cloudStatus,
+      cloudError,
+      signInCloud,
+      signOutCloud,
+      uploadLocalToCloud,
+      loadCloudMembers,
+      changeCloudMemberRole,
       notify,
       confirm,
     ]
